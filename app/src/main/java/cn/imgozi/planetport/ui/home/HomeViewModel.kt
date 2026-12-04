@@ -478,7 +478,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * 开网络（对齐 iOS performNetworkActivate）：置 lastActivated + 清 lastConflict +
-     * 多网自动关 routeVia（一次性提示）→ 快速路径（同行星且隧道在跑：writeNetworks
+     * 多网自动关 allowDefault（一次性提示）→ 快速路径（同行星且隧道在跑：writeNetworks
      * 已发变更，隧道差分 join/leave，仅摆 600ms 加载圈）；否则激活行星 + 起停隧道。
      */
     private suspend fun activate(planetId: String, entry: NetworkEntry) {
@@ -515,7 +515,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * 开启网络的落盘段（activate 与跨行星交接共用）：置 lastActivated + 清
-     * lastConflict + 多网自动关 routeVia（一次性提示）。
+     * lastConflict + 多网自动关 allowDefault（一次性提示）。
      */
     private suspend fun writeActivatedConfig(planetId: String, entry: NetworkEntry) {
         val store = StoreRepo.store
@@ -530,15 +530,15 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         val updated = networks.toMutableList()
         // 重新手动开启视为用户已知冲突，清除上次的冲突断开记录
         updated[index] = updated[index].copy(lastActivated = true, lastConflict = null)
-        var routeViaTurnedOff = false
+        var allowDefaultTurnedOff = false
         if (updated.count { it.lastActivated } > 1) {
             for (i in updated.indices) if (updated[i].allowDefault) {
                 updated[i] = updated[i].copy(allowDefault = false)
-                routeViaTurnedOff = true
+                allowDefaultTurnedOff = true
             }
         }
         storeWrite("writeNetworks") { store.writeNetworks(updated, planetId) }
-        if (routeViaTurnedOff) {
+        if (allowDefaultTurnedOff) {
             emitNotice(
                 appContext.getString(R.string.home_error_multiNetworkTitle),
                 appContext.getString(R.string.home_error_multiNetworkMessage),

@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.annotation.StringRes
@@ -75,6 +76,7 @@ import cn.imgozi.planetport.ui.form.FormToggleRow
 import cn.imgozi.planetport.ui.home.HomeViewModel
 import cn.imgozi.planetport.ui.theme.PlanetFonts
 import cn.imgozi.planetport.ui.ztStatusLabel
+import cn.imgozi.planetport.tunnel.NetworkFilter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.google.zxing.BarcodeFormat
@@ -84,8 +86,8 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 
 /**
  * 网络详情页（iOS NetworkDetailView.swift 1:1）：
- * 八行静态+实时合并信息 / 分配的地址 / 托管路由 / DNS（含网络下发只读区与应用按钮）/
- * routeVia 开关（多网连接锁定）/ 删除（自绘确认气泡，锚定删除行，对齐 iOS ConfirmBubble）。
+ * 八行静态+实时合并信息 / 分配的地址 / 托管路由（逐条启停）/ DNS（含网络下发只读区与应用按钮）/
+ * 三设置开关（多网连接锁定 allowDefault）/ 删除（自绘确认气泡，锚定删除行，对齐 iOS ConfirmBubble）。
  *
  * 快照走 TunnelStateBus.networkConfigs 推模式（iOS 为 ProviderMessage 拉模式，见 VM 注释）。
  *
@@ -160,10 +162,11 @@ fun NetworkDetailView(
                 pathSatisfied = homeState.pathSatisfied,
                 // 锁定判定锚定本网络归属行星（iOS 19f7681）：只有隧道行星下才存在
                 // 「同时连接」的其他网络；全局选中页锚定在滑页竞态下会瞬时翻转
-                routeViaLocked = ui.entryPlanetId != null &&
+                allowDefaultLocked = ui.entryPlanetId != null &&
                     ui.entryPlanetId == ui.activePlanetId && ui.otherActivatedExists,
                 onApplyDns = vm::applyDns,
-                onSetRouteVia = vm::setRouteVia,
+                onSetUserSetting = vm::setUserSetting,
+                onSetRouteDisabled = vm::setRouteDisabled,
                 onDeleteClick = { showDeleteBubble = true },
                 deleteAnchorTopState = deleteAnchorTop,
                 modifier = Modifier
@@ -193,9 +196,10 @@ private fun NetworkDetailContent(
     nodeOnline: Boolean,
     vpnRunning: Boolean,
     pathSatisfied: Boolean,
-    routeViaLocked: Boolean,
+    allowDefaultLocked: Boolean,
     onApplyDns: (DnsMode, List<String>) -> Unit,
-    onSetRouteVia: (Boolean) -> Unit,
+    onSetUserSetting: ((NetworkEntry) -> NetworkEntry) -> Unit,
+    onSetRouteDisabled: (String, Boolean) -> Unit,
     onDeleteClick: () -> Unit,
     deleteAnchorTopState: MutableState<Float>,
     modifier: Modifier = Modifier,
@@ -268,7 +272,10 @@ private fun NetworkDetailContent(
             )
         }
 
-        FormSection(header = stringResource(R.string.network_managedRoutes)) {
+        FormSection(
+            header = stringResource(R.string.network_managedRoutes),
+            footer = stringResource(R.string.network_managedRoutes_footer),
+        ) {
             val routes = snapshot?.routes.orEmpty()
             if (routes.isEmpty()) {
                 // 空表仍渲染标签行 +「—」（与 MonoListOrEmpty 空态同构）
@@ -296,6 +303,10 @@ private fun NetworkDetailContent(
                                 viaExpandedRoutes + index
                             }
                         },
+                        // 网络自身网段不可逐条停用（不渲染开关）；停用键 (target, via) 全等
+                        switchVisible = !NetworkFilter.isOwnSubnet(route, snapshot?.assignedAddrs.orEmpty()),
+                        disabled = NetworkFilter.isDisabled(route, entry.routesDisabled),
+                        onSetDisabled = { onSetRouteDisabled(route, it) },
                     )
                 }
             }
@@ -330,17 +341,28 @@ private fun NetworkDetailContent(
         }
 
         FormSection(
-            footer = if (routeViaLocked) {
-                stringResource(R.string.network_routeVia_lockedFooter)
-            } else {
-                stringResource(R.string.network_routeVia_footer)
-            },
+            footer = stringResource(
+                if (!entry.allowManaged) R.string.network_allowManaged_offFooter
+                else if (allowDefaultLocked) R.string.network_allowDefault_lockedFooter
+                else R.string.network_allowDefault_footer,
+            ),
         ) {
             FormToggleRow(
-                title = stringResource(R.string.network_routeVia),
+                title = stringResource(R.string.network_allowManaged),
+                checked = entry.allowManaged,
+                onCheckedChange = { n -> onSetUserSetting { it.copy(allowManaged = n) } },
+            )
+            FormToggleRow(
+                title = stringResource(R.string.network_allowGlobal),
+                checked = entry.allowGlobal,
+                onCheckedChange = { onSetUserSetting { it.copy(allowGlobal = !it.allowGlobal) } },
+                enabled = entry.allowManaged,
+            )
+            FormToggleRow(
+                title = stringResource(R.string.network_allowDefault),
                 checked = entry.allowDefault,
-                onCheckedChange = onSetRouteVia,
-                enabled = !routeViaLocked,
+                onCheckedChange = { onSetUserSetting { it.copy(allowDefault = !it.allowDefault) } },
+                enabled = entry.allowManaged && !allowDefaultLocked,
             )
         }
 
@@ -409,6 +431,7 @@ private fun NetworkIdRow(networkId: String, onShowQR: () -> Unit) {
  * 路由行（iOS RouteRow）：路由串较长（`目标 via 网关`），默认只显示目标网段，
  * 点击值区域切换为 via 网关；直连路由（无 via）不可切换、不显示图标。
  * 展开状态由调用方按下标追踪（路由字符串可能重复，不能用内容当 key）。
+ * 尾部启停开关（[switchVisible] = 非网络自身网段才渲染；停用行值区置灰）。
  */
 @Composable
 private fun RouteRow(
@@ -416,11 +439,20 @@ private fun RouteRow(
     route: String,
     viaExpanded: Boolean,
     toggle: () -> Unit,
+    switchVisible: Boolean,
+    disabled: Boolean,
+    onSetDisabled: (Boolean) -> Unit,
 ) {
     // "192.168.8.0/24 via 152.124.13.2" → 目标 / via 网关
     val parts = route.split(" via ", limit = 2)
     val target = parts[0]
     val via = parts.getOrNull(1)
+    // 停用行文字降级（alpha 0.38 对齐 iOS disabledValueColor 语义）
+    val valueColor = if (disabled) {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
 
     Row(
         modifier = Modifier
@@ -442,7 +474,7 @@ private fun RouteRow(
                 Text(
                     if (viaExpanded) "via $via" else target,
                     style = PlanetFonts.MonoBody,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = valueColor,
                     maxLines = 1,
                     overflow = TextOverflow.MiddleEllipsis,
                     textAlign = TextAlign.End,
@@ -452,7 +484,7 @@ private fun RouteRow(
                     // 直接用 Outlined 版（对应 iOS arrow.left.arrow.right）
                     Icons.Outlined.SwapHoriz,
                     contentDescription = stringResource(R.string.network_managedRoutes),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = valueColor,
                     modifier = Modifier.size(14.dp),
                 )
             }
@@ -460,11 +492,15 @@ private fun RouteRow(
             Text(
                 target,
                 style = PlanetFonts.MonoBody,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = valueColor,
                 maxLines = 1,
                 overflow = TextOverflow.MiddleEllipsis,
                 textAlign = TextAlign.End,
             )
+        }
+        if (switchVisible) {
+            Spacer(Modifier.padding(start = 12.dp))
+            Switch(checked = !disabled, onCheckedChange = onSetDisabled)
         }
     }
 }

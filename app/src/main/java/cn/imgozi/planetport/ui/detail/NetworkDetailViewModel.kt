@@ -9,6 +9,7 @@ import cn.imgozi.planetport.store.NetworkEntry
 import cn.imgozi.planetport.store.PlanetProfile
 import cn.imgozi.planetport.store.StoreRepo
 import cn.imgozi.planetport.tunnel.NetConf
+import cn.imgozi.planetport.tunnel.NetworkFilter
 import cn.imgozi.planetport.tunnel.TunnelController
 import cn.imgozi.planetport.tunnel.TunnelStateBus
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,7 +50,7 @@ data class NetworkDetailUiState(
     /** 条目归属行星（iOS 19f7681：判定锚定 entry.planetId，不用全局选中页） */
     val entryPlanetId: String? = null,
     val activePlanetId: String? = null,
-    /** 同行星下是否还有其它已启用网络（routeVia 锁定判定的第二个条件） */
+    /** 同行星下是否还有其它已启用网络（allowDefault 锁定判定的第二个条件） */
     val otherActivatedExists: Boolean = false,
 )
 
@@ -126,9 +127,22 @@ class NetworkDetailViewModel(
         }
     }
 
-    /** routeVia 开关（立即写库，通知隧道热重配）。 */
-    fun setRouteVia(on: Boolean) {
-        viewModelScope.launch { mutateEntry { it.copy(allowDefault = on) } }
+    /** 四设置开关（立即写库，通知隧道热重配） */
+    fun setUserSetting(mutate: (NetworkEntry) -> NetworkEntry) {
+        viewModelScope.launch { mutateEntry(mutate) }
+    }
+
+    /** 逐条停用：全量替换停用清单（隧道侧即时重放） */
+    fun setRouteDisabled(route: String, on: Boolean) {
+        viewModelScope.launch {
+            mutateEntry { e ->
+                val key = NetworkFilter.disabledKey(route)
+                e.copy(
+                    routesDisabled = if (on) e.routesDisabled - key
+                    else (e.routesDisabled + key).distinct(),
+                )
+            }
+        }
     }
 
     /** 删除网络条目（隧道经 configChanges 自动 leave）。[onDeleted] 供视图退栈。 */

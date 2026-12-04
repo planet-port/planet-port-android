@@ -43,7 +43,7 @@ import cn.imgozi.planetport.ui.theme.PlanetFonts
 
 /**
  * 加入网络弹窗（对齐 iOS JoinNetworkSheet.swift）：16 位 hex 网络 ID（尾部扫码
- * 按钮，实相 T7 接入，当前占位禁用）+ routeVia 开关（默认关）+ DNS 三模式。
+ * 按钮，实相 T7 接入，当前占位禁用）+ allowDefault 开关（默认关）+ DNS 三模式。
  * 「加入」= 仅保存不连接，由用户在网络卡上手动打开开关（iOS 既定启动模型）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -54,7 +54,7 @@ internal fun JoinNetworkSheet(
     onDismiss: () -> Unit,
 ) {
     var networkId by remember { mutableStateOf("") }
-    var routeVia by remember { mutableStateOf(false) }
+    var allowDefault by remember { mutableStateOf(false) }
     var dnsMode by remember { mutableStateOf(DnsMode.none) }
     var dnsServers by remember { mutableStateOf(listOf<String>()) }
     var duplicateAlert by remember { mutableStateOf(false) }
@@ -102,7 +102,7 @@ internal fun JoinNetworkSheet(
                                     networkName = newId,
                                     // 仅保存不自动连接
                                     lastActivated = false,
-                                    allowDefault = routeVia,
+                                    allowDefault = allowDefault,
                                     dnsMode = dnsMode,
                                     customDns = if (dnsMode == DnsMode.custom) dnsServers else emptyList(),
                                 ),
@@ -152,14 +152,14 @@ internal fun JoinNetworkSheet(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            stringResource(R.string.join_routeVia),
+                            stringResource(R.string.join_allowDefault),
                             style = MaterialTheme.typography.bodyLarge,
                         )
                         Spacer(Modifier.weight(1f))
-                        Switch(checked = routeVia, onCheckedChange = { routeVia = it })
+                        Switch(checked = allowDefault, onCheckedChange = { allowDefault = it })
                     }
                     Text(
-                        stringResource(R.string.join_routeViaFooter),
+                        stringResource(R.string.join_allowDefaultFooter),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
