@@ -140,12 +140,12 @@ class PlanetSettingsViewModel(
             val planet = _ui.value.planet ?: return@launch
             if (planet.id == _ui.value.activePlanetId) {
                 // 1. 断开所有网络：写回触发隧道 diff 逐网 leave
-                val networks = StoreRepo.store.readNetworks(planetId = planet.id)
-                if (networks.any { it.lastActivated }) {
-                    StoreRepo.store.writeNetworks(
-                        networks.map { it.copy(lastActivated = false) },
-                        planetId = planet.id,
-                    )
+                StoreRepo.store.mutateNetworks(planet.id) { networks ->
+                    if (networks.any { it.lastActivated }) {
+                        networks.map { it.copy(lastActivated = false) }
+                    } else {
+                        null
+                    }
                 }
                 // 2. 停用行星，等停机终态（stop 幂等，终态 no-op）
                 TunnelController.stop(getApplication())

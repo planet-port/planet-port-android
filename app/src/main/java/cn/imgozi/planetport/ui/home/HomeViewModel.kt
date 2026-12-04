@@ -354,19 +354,17 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun clearStaleTimeoutRecords() {
         val store = StoreRepo.store
         val planetId = store.activePlanetId()
-        val networks = store.readNetworks(planetId)
-        if (networks.none { it.lastConflict == CONFLICT_TIMEOUT }) return
         storeWrite("writeNetworks") {
-            store.writeNetworks(
+            store.mutateNetworks(planetId) { networks ->
+                if (networks.none { it.lastConflict == CONFLICT_TIMEOUT }) return@mutateNetworks null
                 networks.map { entry ->
                     if (entry.lastConflict == CONFLICT_TIMEOUT) {
                         entry.copy(lastConflict = null)
                     } else {
                         entry
                     }
-                },
-                planetId,
-            )
+                }
+            }
         }
     }
 
@@ -459,15 +457,22 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     /** 关网络：置 lastActivated=false → 写配置 → 该行星零启用则停隧道。 */
     private suspend fun deactivate(planetId: String, entry: NetworkEntry) {
         val store = StoreRepo.store
-        val networks = store.readNetworks(planetId)
-        val index = networks.indexOfFirst { it.networkId == entry.networkId }
-        if (index < 0) return
-        val updated = networks.toMutableList()
-        updated[index] = updated[index].copy(lastActivated = false)
-        storeWrite("writeNetworks") { store.writeNetworks(updated, planetId) }
+        var entryFound = false
+        var stillActive = false
+        storeWrite("writeNetworks") {
+            store.mutateNetworks(planetId) { networks ->
+                val index = networks.indexOfFirst { it.networkId == entry.networkId }
+                if (index < 0) return@mutateNetworks null
+                entryFound = true
+                val updated = networks.toMutableList()
+                updated[index] = updated[index].copy(lastActivated = false)
+                stillActive = updated.any { it.lastActivated }
+                updated
+            }
+        }
         // 停隧道判定只锚 planetId==activePlanetId（iOS 19f7681：不再叠加
         // selectedPlanetId——滑页过半时选中态先行变化，叠加判定会漏停隧道）
-        if (planetId == store.activePlanetId() && updated.none { it.lastActivated }) {
+        if (entryFound && planetId == store.activePlanetId() && !stillActive) {
             // 停机前先收敛 UI：planetNetworks 走 configChanges→reload 异步链，若
             // Stopped 边沿先到，角标会在「未跑+旧表仍有启用网络」窗口误显「连接中」
             //（iOS planetNetworks 主线程同步更新无此窗口，本显式 reload 即等价写序）
@@ -519,25 +524,28 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun writeActivatedConfig(planetId: String, entry: NetworkEntry) {
         val store = StoreRepo.store
-        val networks = store.readNetworks(planetId)
-        val index = networks.indexOfFirst { it.networkId == entry.networkId }
-        if (index < 0) {
-            // 条目不在目标行星列表（并发删网络/绕过路径兜底）：记日志跳过，调用方
-            // 照常走后续起停——无启用网络时隧道按空载收敛
-            Log.w(TAG, "writeActivatedConfig: 网络 ${entry.networkId} 不在行星 $planetId 列表，跳过写盘")
-            return
-        }
-        val updated = networks.toMutableList()
-        // 重新手动开启视为用户已知冲突，清除上次的冲突断开记录
-        updated[index] = updated[index].copy(lastActivated = true, lastConflict = null)
         var allowDefaultTurnedOff = false
-        if (updated.count { it.lastActivated } > 1) {
-            for (i in updated.indices) if (updated[i].allowDefault) {
-                updated[i] = updated[i].copy(allowDefault = false)
-                allowDefaultTurnedOff = true
+        storeWrite("writeNetworks") {
+            store.mutateNetworks(planetId) { networks ->
+                val index = networks.indexOfFirst { it.networkId == entry.networkId }
+                if (index < 0) {
+                    // 条目不在目标行星列表（并发删网络/绕过路径兜底）：记日志跳过，调用方
+                    // 照常走后续起停——无启用网络时隧道按空载收敛
+                    Log.w(TAG, "writeActivatedConfig: 网络 ${entry.networkId} 不在行星 $planetId 列表，跳过写盘")
+                    return@mutateNetworks null
+                }
+                val updated = networks.toMutableList()
+                // 重新手动开启视为用户已知冲突，清除上次的冲突断开记录
+                updated[index] = updated[index].copy(lastActivated = true, lastConflict = null)
+                if (updated.count { it.lastActivated } > 1) {
+                    for (i in updated.indices) if (updated[i].allowDefault) {
+                        updated[i] = updated[i].copy(allowDefault = false)
+                        allowDefaultTurnedOff = true
+                    }
+                }
+                updated
             }
         }
-        storeWrite("writeNetworks") { store.writeNetworks(updated, planetId) }
         if (allowDefaultTurnedOff) {
             emitNotice(
                 appContext.getString(R.string.home_error_multiNetworkTitle),
@@ -645,12 +653,12 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(activePlanetId = StoreRepo.store.activePlanetId()) }
         if (planetChanged) {
             storeWrite("writeNetworks") {
-                val old = store.readNetworks(previousPlanetId)
-                if (old.any { it.lastActivated }) {
-                    store.writeNetworks(
-                        old.map { e -> if (e.lastActivated) e.copy(lastActivated = false) else e },
-                        previousPlanetId,
-                    )
+                store.mutateNetworks(previousPlanetId) { old ->
+                    if (old.any { it.lastActivated }) {
+                        old.map { e -> if (e.lastActivated) e.copy(lastActivated = false) else e }
+                    } else {
+                        null
+                    }
                 }
             }
             // 总线清空（对齐 iOS b4fb534：activePlanetId 已指向新行星，遗留状态
@@ -745,9 +753,12 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val store = StoreRepo.store
             val planetId = store.selectedPlanetId()
-            val existing = store.readNetworks(planetId)
-            if (existing.any { it.networkId == entry.networkId }) return@launch
-            storeWrite("writeNetworks") { store.writeNetworks(existing + entry, planetId) }
+            storeWrite("writeNetworks") {
+                store.mutateNetworks(planetId) { existing ->
+                    if (existing.any { it.networkId == entry.networkId }) null
+                    else existing + entry
+                }
+            }
         }
     }
 
@@ -855,20 +866,19 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         if (conflicts.isEmpty()) return
         val store = StoreRepo.store
         val planetId = store.activePlanetId()
-        val networks = store.readNetworks(planetId)
-        if (networks.any { it.lastActivated && conflicts[it.networkId] != null }) {
-            storeWrite("writeNetworks") {
-                store.writeNetworks(
-                    networks.map { entry ->
-                        val code = conflicts[entry.networkId]
-                        if (entry.lastActivated && code != null) {
-                            entry.copy(lastConflict = code, lastActivated = false)
-                        } else {
-                            entry
-                        }
-                    },
-                    planetId,
-                )
+        storeWrite("writeNetworks") {
+            store.mutateNetworks(planetId) { networks ->
+                if (networks.none { it.lastActivated && conflicts[it.networkId] != null }) {
+                    return@mutateNetworks null
+                }
+                networks.map { entry ->
+                    val code = conflicts[entry.networkId]
+                    if (entry.lastActivated && code != null) {
+                        entry.copy(lastConflict = code, lastActivated = false)
+                    } else {
+                        entry
+                    }
+                }
             }
         }
         // 空跑收敛（iOS 19f7681 stopVPNIfNoActiveNetworks）：冲突断开可能清空
@@ -894,18 +904,21 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         if (configs.isEmpty()) return
         val store = StoreRepo.store
         val planetId = store.activePlanetId()
-        val networks = store.readNetworks(planetId)
-        var changed = false
-        val updated = networks.map { entry ->
-            val name = configs[entry.networkId]?.name?.trim().orEmpty()
-            if (name.isNotEmpty() && name != entry.networkName) {
-                changed = true
-                entry.copy(networkName = name)
-            } else {
-                entry
+        storeWrite("writeNetworks") {
+            store.mutateNetworks(planetId) { networks ->
+                var changed = false
+                val updated = networks.map { entry ->
+                    val name = configs[entry.networkId]?.name?.trim().orEmpty()
+                    if (name.isNotEmpty() && name != entry.networkName) {
+                        changed = true
+                        entry.copy(networkName = name)
+                    } else {
+                        entry
+                    }
+                }
+                if (changed) updated else null
             }
         }
-        if (changed) storeWrite("writeNetworks") { store.writeNetworks(updated, planetId) }
     }
 
     // MARK: - 交互辅助

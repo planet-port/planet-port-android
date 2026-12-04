@@ -204,6 +204,19 @@ class AppConfigStore(val paths: StorePaths) {
         writeNetworksLocked(updated)
     }
 
+    /**
+     * 单行星网络整组的复合读-改-写：读盘 → [transform] 变换 → 非空结果整组写回，
+     * 整段持域锁。transform 返回 null 表示无需写盘（条目缺失/无变化），静默跳过。
+     * 与 [mutateEntry] 同因：读与写分段会让并发写以旧列表整组盖写丢更新。
+     */
+    suspend fun mutateNetworks(
+        planetId: String,
+        transform: (List<NetworkEntry>) -> List<NetworkEntry>?,
+    ) = mutate {
+        val updated = transform(readNetworks(planetId)) ?: return@mutate
+        writeNetworksLocked(updated.map { it.copy(planetId = planetId) })
+    }
+
     /** 不取域锁的写档（仅在已持有 opMutex 的复合段内使用，如 [mutateEntry]）。 */
     private suspend fun writeNetworksLocked(values: List<NetworkEntry>) {
         files.write(paths.networksFile, values, networkList)
