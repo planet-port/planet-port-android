@@ -338,7 +338,7 @@ private fun NetworkDetailContent(
         ) {
             FormToggleRow(
                 title = stringResource(R.string.network_routeVia),
-                checked = entry.routeViaZeroTier,
+                checked = entry.allowDefault,
                 onCheckedChange = onSetRouteVia,
                 enabled = !routeViaLocked,
             )

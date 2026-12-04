@@ -1,6 +1,9 @@
 package cn.imgozi.planetport.store
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 
 /** DNS 处理模式（对齐 iOS DNSMode：network = 跟随网络下发，custom = 用户自定义）。 */
 @Serializable
@@ -46,8 +49,12 @@ data class NetworkEntry(
     val networkName: String,
     /** 上次会话是否处于开启状态（应用启动 + 隧道未连接时整体复位）。 */
     val lastActivated: Boolean,
-    /** 是否把该网段路由交给 ZeroTier（对齐 iOS routeViaZeroTier）。 */
-    val routeViaZeroTier: Boolean,
+    /** 官方四设置之 allowManaged：off → 地址与路由全不进数据面（网络仍 join） */
+    val allowManaged: Boolean = true,
+    /** 官方四设置之 allowGlobal：off → 剔除公网 IP 空间的地址与路由 */
+    val allowGlobal: Boolean = false,
+    /** 官方四设置之 allowDefault（旧名 routeViaZeroTier，语义未变） */
+    val allowDefault: Boolean = false,
     val dnsMode: DnsMode,
     val customDns: List<String>,
     /** 归属 Planet；null 仅为 JSON 兼容保留，写入时总会被盖戳。 */
@@ -55,9 +62,47 @@ data class NetworkEntry(
     /** 最近一次冲突原因码（"address"/"subnet"；"timeout" 仅旧版本超时断开时的
      *  遗留记录，现超时改为无感重试不再写入），再次开启时清除；null = 无记录。 */
     val lastConflict: String? = null,
+    /** 按条停用的托管路由清单（UI 全量替换；target+via 全等，断开保留、删除网络清除） */
+    val routesDisabled: List<DisabledRoute> = emptyList(),
 ) {
     val id: String get() = networkId
 }
+
+/** 一条被用户停用的托管路由。匹配键 (target, via) 全等，target 为规范化 CIDR 串 */
+@Serializable
+data class DisabledRoute(val target: String, val via: String?)
+
+/**
+ * 旧 JSON 兼容解码 DTO（读取侧兼容旧键 routeViaZeroTier，写入侧只写新键）。
+ * 旧文件缺失新字段按官方默认值回填，routeViaZeroTier 无损迁移为 allowDefault。
+ */
+@Serializable
+internal data class NetworkEntryDto(
+    val networkId: String,
+    val networkName: String,
+    val lastActivated: Boolean,
+    val allowManaged: Boolean? = null,
+    val allowGlobal: Boolean? = null,
+    val allowDefault: Boolean? = null,
+    @SerialName("routeViaZeroTier") val legacyRouteVia: Boolean? = null,
+    val dnsMode: DnsMode = DnsMode.none,
+    val customDns: List<String> = emptyList(),
+    val planetId: String? = null,
+    val lastConflict: String? = null,
+    val routesDisabled: List<DisabledRoute> = emptyList(),
+) {
+    fun toEntry() = NetworkEntry(
+        networkId, networkName, lastActivated,
+        allowManaged ?: true, allowGlobal ?: false, allowDefault ?: legacyRouteVia ?: false,
+        dnsMode, customDns, planetId, lastConflict, routesDisabled,
+    )
+}
+
+/** 单测入口：JSON 文本 → 迁移后的 NetworkEntry 列表（与 AppConfigStore 读盘同一 Json 配置） */
+fun decodeNetworksForTest(json: String): List<NetworkEntry> =
+    Json { ignoreUnknownKeys = true }.decodeFromString(
+        ListSerializer(NetworkEntryDto.serializer()), json,
+    ).map { it.toEntry() }
 
 /** Moon 节点条目。 */
 @Serializable

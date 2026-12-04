@@ -128,7 +128,7 @@ class NetworkDetailViewModel(
 
     /** routeVia 开关（立即写库，通知隧道热重配）。 */
     fun setRouteVia(on: Boolean) {
-        viewModelScope.launch { mutateEntry { it.copy(routeViaZeroTier = on) } }
+        viewModelScope.launch { mutateEntry { it.copy(allowDefault = on) } }
     }
 
     /** 删除网络条目（隧道经 configChanges 自动 leave）。[onDeleted] 供视图退栈。 */

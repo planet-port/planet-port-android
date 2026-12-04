@@ -102,7 +102,7 @@ internal fun JoinNetworkSheet(
                                     networkName = newId,
                                     // 仅保存不自动连接
                                     lastActivated = false,
-                                    routeViaZeroTier = routeVia,
+                                    allowDefault = routeVia,
                                     dnsMode = dnsMode,
                                     customDns = if (dnsMode == DnsMode.custom) dnsServers else emptyList(),
                                 ),

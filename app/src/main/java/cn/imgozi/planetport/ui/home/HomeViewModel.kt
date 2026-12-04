@@ -532,8 +532,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         updated[index] = updated[index].copy(lastActivated = true, lastConflict = null)
         var routeViaTurnedOff = false
         if (updated.count { it.lastActivated } > 1) {
-            for (i in updated.indices) if (updated[i].routeViaZeroTier) {
-                updated[i] = updated[i].copy(routeViaZeroTier = false)
+            for (i in updated.indices) if (updated[i].allowDefault) {
+                updated[i] = updated[i].copy(allowDefault = false)
                 routeViaTurnedOff = true
             }
         }

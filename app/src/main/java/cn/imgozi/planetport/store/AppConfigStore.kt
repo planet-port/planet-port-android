@@ -67,6 +67,9 @@ class AppConfigStore(val paths: StorePaths) {
 
     private val planetList = ListSerializer(PlanetProfile.serializer())
     private val networkList = ListSerializer(NetworkEntry.serializer())
+    // 读盘走 DTO：旧 JSON 的 routeViaZeroTier 在此无损迁移为 allowDefault；
+    // 写入侧仍序列化 NetworkEntry（只写新键）
+    private val networkDtoList = ListSerializer(NetworkEntryDto.serializer())
     private val moonList = ListSerializer(MoonEntry.serializer())
 
     /** 在域锁内执行一段复合读-改-写（导入器等外部组合方使用；block 内禁调公开变更方法）。 */
@@ -260,7 +263,8 @@ class AppConfigStore(val paths: StorePaths) {
     // MARK: - 文件层
 
     private suspend fun readPlanetsFile(): List<PlanetProfile>? = files.read(paths.planetsFile, planetList)
-    private suspend fun readNetworksFile(): List<NetworkEntry>? = files.read(paths.networksFile, networkList)
+    private suspend fun readNetworksFile(): List<NetworkEntry>? =
+        files.read(paths.networksFile, networkDtoList)?.map { it.toEntry() }
     private suspend fun readMoonsFile(): List<MoonEntry>? = files.read(paths.moonsFile, moonList)
 
     /** 不取域锁的写档（仅在已持有 opMutex 的复合段内使用，如 selectPlanetLocked）。 */

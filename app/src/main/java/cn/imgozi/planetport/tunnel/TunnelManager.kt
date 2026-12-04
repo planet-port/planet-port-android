@@ -190,7 +190,7 @@ internal class TunnelManager(
             val entry = networks.firstOrNull {
                 it.networkId.toULongOrNull(16)?.toLong() == nwid
             } ?: continue
-            val applied = AppliedNetConf(entry.routeViaZeroTier, entry.dnsMode, entry.customDns, disableIpv6)
+            val applied = AppliedNetConf(entry.allowDefault, entry.dnsMode, entry.customDns, disableIpv6)
             if (appliedEntries[nwid] != applied) {
                 appliedEntries[nwid] = applied
                 runtime.networkConf(nwid)?.let { upsertSnapshotLocked(nwid, it) }
@@ -273,7 +273,7 @@ internal class TunnelManager(
         }
 
         // 多网络下默认路由一律不生效；单网络按用户选择（对齐 iOS routeVia）
-        val routeVia = valid.size == 1 && valid[0].entry.routeViaZeroTier
+        val routeVia = valid.size == 1 && valid[0].entry.allowDefault
         val allV4 = valid.flatMap { it.v4 }
         val allV6 = valid.flatMap { it.v6 }
         // 物理 on-link 子网挖除：ZT managed routes 会覆盖本机物理局域网
