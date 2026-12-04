@@ -162,17 +162,14 @@ class NetworkDetailViewModel(
         }
     }
 
-    /** 读-改-写整组替换（writeNetworks 按 planet 整组盖写，必须传全量列表）。 */
+    /** 单条读-改-写：整段收敛进 store 域锁（opMutex），否则并发 toggle 交错时
+     *  后写者以旧列表整体盖写，丢更新甚至复活已删条目。 */
     private suspend fun mutateEntry(transform: (NetworkEntry) -> NetworkEntry) {
-        val list = StoreRepo.store.readNetworks(planetId)
-        val index = list.indexOfFirst { it.networkId == nwid }
-        if (index < 0) return
-        val updated = list.toMutableList()
-        updated[index] = transform(updated[index])
         // 写盘失败直接放弃（storeWrite 兜底范式）：UI 开关态由 configChanges
         // 全量重读回滚，不留内存/磁盘分歧
-        runCatching { StoreRepo.store.writeNetworks(updated, planetId) }
-            .onFailure { Log.w(TAG, "writeNetworks 写盘失败", it) }
+        runCatching {
+            StoreRepo.store.mutateEntry(networkId = nwid, planetId = planetId, transform = transform)
+        }.onFailure { Log.w(TAG, "mutateEntry 写盘失败", it) }
     }
 }
 

@@ -186,6 +186,30 @@ class AppConfigStore(val paths: StorePaths) {
         notifyConfigChanged()
     }
 
+    /**
+     * 单条网络条目的复合读-改-写（读盘 → 定位 → 变换 → 整组写回整段持域锁）。
+     * 读改写必须整体在 opMutex 内完成，否则并发 toggle 或与 deleteNetwork/
+     * activatePlanet 交错时，后写者以旧列表整体盖写，丢更新甚至复活已删条目。
+     */
+    suspend fun mutateEntry(
+        networkId: String,
+        planetId: String,
+        transform: (NetworkEntry) -> NetworkEntry,
+    ) = mutate {
+        val all = readNetworksFile().orEmpty()
+        val index = all.indexOfFirst { it.planetId == planetId && it.networkId == networkId }
+        if (index < 0) return@mutate
+        val updated = all.toMutableList()
+        updated[index] = transform(updated[index])
+        writeNetworksLocked(updated)
+    }
+
+    /** 不取域锁的写档（仅在已持有 opMutex 的复合段内使用，如 [mutateEntry]）。 */
+    private suspend fun writeNetworksLocked(values: List<NetworkEntry>) {
+        files.write(paths.networksFile, values, networkList)
+        notifyConfigChanged()
+    }
+
     // MARK: - Moon（按 Planet 归组）
 
     suspend fun readMoons(planetId: String? = null): List<MoonEntry> {
