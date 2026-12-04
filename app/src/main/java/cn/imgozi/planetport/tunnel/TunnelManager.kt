@@ -200,6 +200,10 @@ internal class TunnelManager(
             )
             if (appliedEntries[nwid] != applied) {
                 appliedEntries[nwid] = applied
+                // 网络配置可能在核心下发间隙短暂不可见（networkConf 返回 null），
+                // 此时也要调度聚合让用户设置变更尽快落地；无变化的空跑由
+                // applyAggregated 末尾的幂等签名闸门兜底
+                scheduleApplyLocked()
                 runtime.networkConf(nwid)?.let { upsertSnapshotLocked(nwid, it) }
             }
         }
