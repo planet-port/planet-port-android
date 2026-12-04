@@ -16,8 +16,8 @@ android {
         applicationId = "cn.imgozi.a.planetport"
         minSdk = 23
         targetSdk = 33
-        versionCode = 10
-        versionName = "1.7.1"
+        versionCode = 11
+        versionName = "0.1.0"
     }
 
     signingConfigs {
