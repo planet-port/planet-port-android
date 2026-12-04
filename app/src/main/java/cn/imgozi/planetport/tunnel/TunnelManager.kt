@@ -3,6 +3,7 @@ package cn.imgozi.planetport.tunnel
 import android.net.VpnService
 import cn.imgozi.planetport.R
 import cn.imgozi.planetport.store.AppConfigStore
+import cn.imgozi.planetport.store.DisabledRoute
 import cn.imgozi.planetport.store.DnsMode
 import cn.imgozi.planetport.store.NetworkEntry
 import com.zerotier.sdk.VirtualNetworkConfigOperation
@@ -35,12 +36,15 @@ internal class TunnelManager(
     // Builder 是 VpnService 的非静态内部类，构造必须挂在外层实例上（UdpCom 同模式）
     private val vpnService: VpnService,
 ) {
-    /** 用户侧配置比较键：routeVia/DNS 三模式为每网络值，IPv6 禁用位为全局偏好
+    /** 用户侧配置比较键：四设置+DNS 三模式为每网络值，IPv6 禁用位为全局偏好
      *  （进每网络键以让任一网络的重配循环都能感知全局位变化） */
     private data class AppliedNetConf(
-        val routeVia: Boolean,
+        val allowManaged: Boolean,
+        val allowGlobal: Boolean,
+        val allowDefault: Boolean,
         val dnsMode: DnsMode,
         val customDns: List<String>,
+        val routesDisabled: List<DisabledRoute>,
         val disableIpv6: Boolean,
     )
 
@@ -190,7 +194,10 @@ internal class TunnelManager(
             val entry = networks.firstOrNull {
                 it.networkId.toULongOrNull(16)?.toLong() == nwid
             } ?: continue
-            val applied = AppliedNetConf(entry.allowDefault, entry.dnsMode, entry.customDns, disableIpv6)
+            val applied = AppliedNetConf(
+                entry.allowManaged, entry.allowGlobal, entry.allowDefault,
+                entry.dnsMode, entry.customDns, entry.routesDisabled, disableIpv6,
+            )
             if (appliedEntries[nwid] != applied) {
                 appliedEntries[nwid] = applied
                 runtime.networkConf(nwid)?.let { upsertSnapshotLocked(nwid, it) }
@@ -218,16 +225,18 @@ internal class TunnelManager(
         val disableIpv6 = store.disableIpv6()
 
         class Item(val nwid: Long, val entry: NetworkEntry, val conf: NetConf,
-                   val v4: List<String>, val v6: List<String>)
+                   val eff: NetworkFilter.Effective, val v4: List<String>, val v6: List<String>)
 
-        // 没有可用地址的配置不进数据面（残缺设置同样会黑洞物理路由）
+        // 四级过滤（allowManaged → allowGlobal → allowDefault → 逐条停用）后没有
+        // 可用地址的配置不进数据面（残缺设置同样会黑洞物理路由）
         val items = entries.mapNotNull { entry ->
             val nwid = entry.networkId.toULongOrNull(16)?.toLong() ?: return@mapNotNull null
             val conf = snapshots[nwid] ?: return@mapNotNull null
-            val v4 = conf.assignedAddrs.filter { it.contains('.') }
-            val v6 = if (disableIpv6) emptyList() else conf.assignedAddrs.filter { it.contains(':') }
+            val eff = NetworkFilter.effective(entry, conf.assignedAddrs, conf.routes)
+            val v4 = eff.addresses.filter { it.contains('.') }
+            val v6 = if (disableIpv6) emptyList() else eff.addresses.filter { it.contains(':') }
             if (v4.isEmpty() && v6.isEmpty()) return@mapNotNull null
-            Item(nwid, entry, conf, v4, v6)
+            Item(nwid, entry, conf, eff, v4, v6)
         }
 
         // 冲突检测（后进入者让路）→ 冲突透出（原始码，文案 UI 层生成；对齐 iOS
@@ -240,7 +249,7 @@ internal class TunnelManager(
         for (item in items) {
             converter.updateNetworkInfo(
                 item.nwid, enabled = !conflicts.containsKey(item.nwid),
-                mac = item.conf.mac, ipv4 = item.v4, ipv6 = item.v6, routes = item.conf.routes,
+                mac = item.conf.mac, ipv4 = item.v4, ipv6 = item.v6, routes = item.eff.routes,
             )
         }
         // 收敛：清理本次快照之外的网络上下文（读文件与 leave 并发时的幽灵路由）
@@ -272,8 +281,8 @@ internal class TunnelManager(
             return@withLock
         }
 
-        // 多网络下默认路由一律不生效；单网络按用户选择（对齐 iOS routeVia）
-        val routeVia = valid.size == 1 && valid[0].entry.allowDefault
+        // 多网络下默认路由一律不生效；单网络按用户选择（对齐 iOS allowDefault）
+        val allowDefault = valid.size == 1 && valid[0].entry.allowDefault
         val allV4 = valid.flatMap { it.v4 }
         val allV6 = valid.flatMap { it.v6 }
         // 物理 on-link 子网挖除：ZT managed routes 会覆盖本机物理局域网
@@ -290,7 +299,7 @@ internal class TunnelManager(
         fun appendV6(routes: List<RouteEntry>) {
             for (r in routes) if (seenV6.add("${r.addr}/${r.prefix}")) v6Routes.add(r)
         }
-        if (routeVia) {
+        if (allowDefault) {
             appendV4(RoutePlanner.expandV4("0.0.0.0/0", v4Holes))
             appendV6(RoutePlanner.expandV6("::/0", v6Holes))
         }
@@ -304,14 +313,10 @@ internal class TunnelManager(
                 val cidr = RoutePlanner.networkCIDR6(address)
                 appendV6(listOf(RouteEntry(RoutePlanner.ipOnly(cidr), RoutePlanner.prefixLen(cidr))))
             }
-            // managed 路由：默认路由仅在 routeVia 时纳入（非 routeVia 不抢物理默认路由）
-            for (r in item.conf.routes) {
-                if (r.contains('.') && (routeVia || !RoutePlanner.isDefaultRoute(r))) {
-                    appendV4(RoutePlanner.expandV4(r, v4Holes))
-                }
-                if (r.contains(':') && (routeVia || !RoutePlanner.isDefaultRoute(r))) {
-                    appendV6(RoutePlanner.expandV6(r, v6Holes))
-                }
+            // managed 路由：默认路由/逐条停用等过滤已由 NetworkFilter 完成，直接遍历过滤结果
+            for (r in item.eff.routes) {
+                if (r.contains('.')) appendV4(RoutePlanner.expandV4(r, v4Holes))
+                if (r.contains(':')) appendV6(RoutePlanner.expandV6(r, v6Holes))
             }
         }
 
