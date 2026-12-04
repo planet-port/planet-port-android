@@ -317,8 +317,12 @@ internal class TunnelManager(
                 val cidr = RoutePlanner.networkCIDR6(address)
                 appendV6(listOf(RouteEntry(RoutePlanner.ipOnly(cidr), RoutePlanner.prefixLen(cidr))))
             }
-            // managed 路由：默认路由/逐条停用等过滤已由 NetworkFilter 完成，直接遍历过滤结果
-            for (r in item.eff.routes) {
+            // managed 路由：per-entry 过滤看不见聚合层网络数，默认路由唯一性必须
+            // 在聚合层兜底——多网络时控制器下发的 0.0.0.0/0、::/0 即使过了
+            // allowDefault 也在本处遮蔽
+            val routes = if (allowDefault) item.eff.routes
+            else item.eff.routes.filter { !NetworkFilter.isDefault(it) }
+            for (r in routes) {
                 if (r.contains('.')) appendV4(RoutePlanner.expandV4(r, v4Holes))
                 if (r.contains(':')) appendV6(RoutePlanner.expandV6(r, v6Holes))
             }
