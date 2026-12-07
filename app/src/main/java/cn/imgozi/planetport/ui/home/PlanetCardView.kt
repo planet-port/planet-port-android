@@ -53,8 +53,14 @@ import cn.imgozi.planetport.ui.theme.LocalPlanetStatusColors
 import cn.imgozi.planetport.ui.theme.PlanetFonts
 import cn.imgozi.planetport.ui.theme.tertiaryTextColor
 
-/** systemGray（iOS 行星卡右下齿轮用色：固定装饰灰，不随语义色变化）。 */
-private val GearGray = Color(0xFF8E8E93)
+/** 齿轮前景色：底色感知亮度自适应（浅底黑/深底白），黑白均掺 5% 主色
+ *  （iOS PlanetCardView.badgeForeground 直译）。 */
+private fun gearForeground(background: Color, accent: Color): Color {
+    val brightness = 0.299f * background.red + 0.587f * background.green + 0.114f * background.blue
+    val base = if (brightness > 0.6f) 0f else 1f
+    fun mix(channel: Float) = 0.95f * base + 0.05f * channel
+    return Color(mix(accent.red), mix(accent.green), mix(accent.blue))
+}
 
 /**
  * 行星身份卡（对齐 iOS PlanetCardView.swift）：72dp 图标磁贴 + 名称 20sp semibold +
@@ -136,11 +142,11 @@ fun PlanetCardView(
                 Icon(
                     imageVector = Icons.Filled.Settings,
                     contentDescription = null,
-                    tint = GearGray,
+                    tint = gearForeground(PlanetIcon.tint(planet), MaterialTheme.colorScheme.primary),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .offset(x = 1.dp, y = 1.dp)
-                        .size(14.dp),
+                        .size(17.5.dp),
                 )
             }
         }
